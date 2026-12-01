@@ -1,0 +1,12 @@
+resBody, resStatus, resErr := model.AFRequestPlain("GET", comps.Config.AF.APIURL+`/external/v1/lists/resolutions/`+v_person, `AFResolution`, authData.AccessToken)
+		if resErr != nil {
+			logger.Log("ERROR", "target_subject.go", v_person, fmt.Sprintf("AFRequestPlain resolution fiasco: %s", resErr), resErr)
+		} else if resStatus == 401 || resStatus == 403 || resStatus == 404 {
+			logger.Log("ERROR", "target_subject.go", v_person, fmt.Sprintf("AFRequestPlain resolution returned %d", resStatus), nil)
+		} else if len(resBody) > 0 {
+			if dbErr := AF_JSON_RESOLUTION(v_person, string(resBody)); dbErr == nil {
+				logger.Log("INFO", "target_subject.go", v_person, fmt.Sprintf("AF_JSON_RESOLUTION %s : %d", v_person, len(resBody)), nil)
+			}
+		} else {
+			logger.Log("INFO", "target_subject.go", v_person, fmt.Sprintf("AF_JSON_RESOLUTION empty body : %d", resStatus), nil)
+		}
