@@ -1,0 +1,160 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"time"
+)
+
+func main() {
+	var (
+		nList model.AFNotificationsRespModel
+		err   error
+	)
+
+	dayFlag := flag.String("date", "", "Дата в формате YYYY-MM-DD (UTC), например 2026-09-09")
+	flag.Parse()
+
+	if *dayFlag == "" {
+		log.Fatal("Укажите дату через флаг -date, например: -date=2026-09-09")
+	}
+
+	parsedDay, err := time.ParseInLocation("2006-01-02", *dayFlag, time.UTC)
+	if err != nil {
+		log.Fatalf("Неверный формат даты %q (нужен YYYY-MM-DD): %v", *dayFlag, err)
+	}
+
+	comps.LoadConfiguration("../config.json")
+
+	authData, _, err := model.AFGetAuthStruct()
+	if err != nil {
+		log.Printf("AFGetAuthStruct err: %s", err)
+		os.Exit(1)
+	}
+	if *v {
+		log.Printf("len(AccessToken) : %v", len(authData.AccessToken))
+	}
+
+	startFrom := parsedDay
+	endUntil := parsedDay.Add(24 * time.Hour)
+	step := 1 * time.Hour
+
+	v_lim := 800
+
+	for winStart := startFrom; winStart.Before(endUntil); winStart = winStart.Add(step) {
+		winEnd := winStart.Add(step)
+		if winEnd.After(endUntil) {
+			winEnd = endUntil
+		}
+
+		dateStartStr := winStart.Format(time.RFC3339Nano)
+		dateEndStr := winEnd.Format(time.RFC3339Nano)
+
+		if *v {
+			log.Printf("window: dateStart=%s dateEnd=%s", dateStartStr, dateEndStr)
+		}
+
+		v_offset := 0
+		var prevFirstID, prevLastID string
+
+		for {
+			secAfterTokenCreation := int(time.Since(authData.CreatedAt).Seconds())
+			if secAfterTokenCreation >= authData.RefreshExpiresIn {
+				if *v {
+					logger.Log("ERROR", "Notif_list.GO", "", fmt.Sprintf("token expired: %s - do auth", authData.CreatedAt), err)
+				}
+				authData, _, err = model.AFAuth("notif token expired")
+				if err != nil {
+					logger.Log("ERROR", "Notif_list.GO", "", fmt.Sprintf("AFAuth fiasco: %s", err), err)
+					os.Exit(1)
+				}
+			}
+
+			model.AFGlobalAuthData = authData
+			if *v {
+				log.Printf("len(AccessToken)2 : %v", len(authData.AccessToken))
+			}
+
+			reqURL := comps.Config.AF.APIURL + "/external/notificationsvc/v1/notifications?limit=800&status=not+viewed" +
+				"&offset=" + fmt.Sprintf("%d", v_offset) +
+				"&dateStart=" + dateStartStr +
+				"&dateEnd=" + dateEndStr
+
+			body, status, err := model.AFRequestPlain("GET", reqURL, "notif", authData.AccessToken)
+			if err != nil {
+				log.Printf("notif_status_list.go > AFRequestPlain fiasco: %s", err)
+				os.Exit(1)
+			}
+			if status != 200 {
+				log.Printf("notif_status_list.go > AFRequestPlain returned status %d", status)
+				os.Exit(1)
+			}
+
+			nList = model.AFNotificationsRespModel{}
+			if err = json.Unmarshal(body, &nList); err != nil {
+				log.Printf("unmarshal err: %s", err)
+				os.Exit(1)
+			}
+
+			if len(nList.Items) == 0 {
+				break
+			}
+
+			firstID := nList.Items[0].ID.String()
+			lastID := nList.Items[len(nList.Items)-1].ID.String()
+
+			if *v {
+				log.Printf("len(body) : %v", len(body))
+				logger.Log("INFO", "notif_status_list.go", "", fmt.Sprintf("recieved: %d", len(nList.Items)), nil)
+				log.Printf("total: %d v_offset:%d received:%d firstID:%s lastID:%s", nList.Total, v_offset, len(nList.Items), firstID, lastID)
+			}
+
+			if firstID == prevFirstID && lastID == prevLastID {
+				if *v {
+					log.Printf("stop window: duplicate page at offset %d", v_offset)
+				}
+				break
+			}
+			prevFirstID = firstID
+			prevLastID = lastID
+
+			ids := make([]string, 0, len(nList.Items))
+			for _, n := range nList.Items {
+				v_nuid := (n.ID).String()
+				if err = model.AFInsertNotification(n); err != nil {
+					log.Printf("AFInsertNotification err: %s\n", err)
+					logger.Log("ERROR", "Notif_st.GO", "", fmt.Sprintf("Notif_st insert err: %s\n", err), err)
+					os.Exit(1)
+				}
+				ids = append(ids, v_nuid)
+			}
+
+			// determine notif type
+			time.Sleep(3000 * time.Millisecond)
+
+			const batchSize = 500
+			for i := 0; i < len(ids); i += batchSize {
+				end := i + batchSize
+				if end > len(ids) {
+					end = len(ids)
+				}
+				batch := ids[i:end]
+
+				q := `UPDATE public.notifications SET notif = 'list' WHERE id = ANY($1)`
+				if _, err = pg.DB().Exec(q, batch); err != nil {
+					log.Printf("Notif_st update err: %s\n", err)
+					logger.Log("ERROR", "Notif_st.GO", "", fmt.Sprintf("Notif_st update err: %s\n", err), err)
+					os.Exit(1)
+				}
+			}
+
+			if len(nList.Items) < v_lim {
+				break
+			}
+			v_offset += v_lim
+		}
+	}
+}
