@@ -1,0 +1,46 @@
+	defaultDay := time.Now().UTC().Format("2006-01-02")
+	dayFlag := flag.String("date", defaultDay, "Дата в формате YYYY-MM-DD (UTC)")
+	fromFlag := flag.String("from", "00:00", "Начало интервала (HH:MM или HH), например 09:00 или 9")
+	toFlag := flag.String("to", "24:00", "Конец интервала (HH:MM или HH), например 18:30 или 18")
+	stepMinutesFlag := flag.Int("step", 30, "Шаг окна в минутах, например 30 или 60")
+	flag.Parse()
+
+	if *stepMinutesFlag <= 0 {
+		log.Fatal("Шаг -step должен быть больше 0 минут")
+	}
+
+	parsedDay, err := time.ParseInLocation("2006-01-02", *dayFlag, time.UTC)
+	if err != nil {
+		log.Fatalf("Неверный формат даты %q (нужен YYYY-MM-DD): %v", *dayFlag, err)
+	}
+
+	startFrom, err := parseDayTime(parsedDay, *fromFlag)
+	if err != nil {
+		log.Fatalf("Неверный формат -from %q: %v", *fromFlag, err)
+	}
+
+	endUntil, err := parseDayTime(parsedDay, *toFlag)
+	if err != nil {
+		log.Fatalf("Неверный формат -to %q: %v", *toFlag, err)
+	}
+
+	if !endUntil.After(startFrom) {
+		log.Fatalf("-to (%s) должно быть позже -from (%s)", *toFlag, *fromFlag)
+	}
+
+	step := time.Duration(*stepMinutesFlag) * time.Minute
+
+func parseDayTime(day time.Time, raw string) (time.Time, error) {
+	if raw == "24:00" {
+		return day.Add(24 * time.Hour), nil
+	}
+	if len(raw) == 1 || len(raw) == 2 {
+		raw = raw + ":00"
+	}
+	t, err := time.Parse("15:04", raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, day.Location()), nil
+}
+
