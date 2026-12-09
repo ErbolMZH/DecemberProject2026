@@ -1,0 +1,196 @@
+-- 1. Таблица инцидентов (из массива "info", incident_id уникальный)
+CREATE TABLE IF NOT EXISTS incidents_subject (
+    incident_id           uuid PRIMARY KEY,
+    subject_id            uuid NOT NULL, -- id из таблицы json_resolutions (сырые данные)
+    related_organizations text[],
+    author_organization   text,
+    status                varchar(100),
+    resolution_status     varchar(100),
+    creation_date         timestamptz,
+    parsed_at             timestamptz DEFAULT now()
+);
+
+-- 2. Таблица решений/постановлений (из массива "resolutions")
+CREATE TABLE IF NOT EXISTS resolutions_subject (
+    resolution_id             uuid PRIMARY KEY,
+    subject_id                uuid NOT NULL, -- id из таблицы json_resolutions (сырые данные)
+    status                    varchar(20),
+    created_date              timestamptz,
+    created_by                varchar(100),
+    updated_date              timestamptz,
+    updated_by                varchar(100),
+    is_deleted                boolean,
+    deleted_date              timestamptz,
+    deleted_by                varchar(100),
+    investigator_full_name    text,
+    investigator_phone_number varchar(50),
+    organization              text,
+    unified_register_number   varchar(100),
+    unified_register_date     date,
+    comment                   text,
+    is_innocent_status        boolean,
+    parsed_at                 timestamptz DEFAULT now()
+);
+
+-- 3. Таблица субъектов по решениям (из вложенного массива "solutionInfo")
+CREATE TABLE IF NOT EXISTS resolution_solution_info (
+    resolution_id         uuid NOT NULL REFERENCES resolutions_subject(resolution_id) ON DELETE CASCADE,
+    subject_id            uuid NOT NULL, -- id из таблицы json_resolutions (сырые данные)
+    solution_subject_id   uuid NOT NULL, -- subjectId внутри solutionInfo
+    category              varchar(50),
+    full_name             text,
+    identification_number varchar(20),
+    parsed_at             timestamptz DEFAULT now(),
+    PRIMARY KEY (resolution_id, solution_subject_id)
+);
+
+-- Индексы для быстрого поиска по subject_id (ссылка на сырую таблицу)
+CREATE INDEX IF NOT EXISTS idx_incidents_subject_sub_id ON incidents_subject(subject_id);
+CREATE INDEX IF NOT EXISTS idx_resolutions_subject_sub_id ON resolutions_subject(subject_id);
+CREATE INDEX IF NOT EXISTS idx_solution_info_sub_id ON resolution_solution_info(subject_id);
+CREATE INDEX IF NOT EXISTS idx_solution_info_iin ON resolution_solution_info(identification_number);
+
+
+
+CREATE OR REPLACE PROCEDURE sp_parse_json_resolutions(p_subject_id uuid DEFAULT NULL)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    -- 1. Разбор массива "info" -> incidents_subject
+    -- При конфликте по incident_id обновляем остальные приходящие колонки
+    INSERT INTO incidents_subject (
+        incident_id,
+        subject_id,
+        related_organizations,
+        author_organization,
+        status,
+        resolution_status,
+        creation_date,
+        parsed_at
+    )
+    SELECT DISTINCT ON ((inc->>'incidentId')::uuid)
+        (inc->>'incidentId')::uuid AS incident_id,
+        jr.id AS subject_id,
+        ARRAY(SELECT jsonb_array_elements_text(inc->'relatedOrganization')),
+        inc->>'authorOrganization',
+        inc->>'status',
+        inc->>'resolutionStatus',
+        NULLIF(inc->>'creationDate', '')::timestamptz,
+        now()
+    FROM json_resolutions jr
+    CROSS JOIN LATERAL jsonb_array_elements(jr.json_::jsonb -> 'info') AS inc
+    WHERE (p_subject_id IS NULL OR jr.id = p_subject_id)
+      AND jr.id IS NOT NULL
+      AND jsonb_typeof(jr.json_::jsonb -> 'info') = 'array'
+      AND NULLIF(inc->>'incidentId', '') IS NOT NULL
+    ORDER BY (inc->>'incidentId')::uuid, NULLIF(inc->>'creationDate', '')::timestamptz DESC NULLS LAST
+    ON CONFLICT (incident_id) DO UPDATE SET
+        subject_id            = EXCLUDED.subject_id,
+        related_organizations = EXCLUDED.related_organizations,
+        author_organization   = EXCLUDED.author_organization,
+        status                = EXCLUDED.status,
+        resolution_status     = EXCLUDED.resolution_status,
+        creation_date         = EXCLUDED.creation_date,
+        parsed_at             = now();
+
+    -- 2. Разбор массива "resolutions" -> resolutions_subject
+    INSERT INTO resolutions_subject (
+        resolution_id,
+        subject_id,
+        status,
+        created_date,
+        created_by,
+        updated_date,
+        updated_by,
+        is_deleted,
+        deleted_date,
+        deleted_by,
+        investigator_full_name,
+        investigator_phone_number,
+        organization,
+        unified_register_number,
+        unified_register_date,
+        comment,
+        is_innocent_status,
+        parsed_at
+    )
+    SELECT DISTINCT ON ((res->>'id')::uuid)
+        (res->>'id')::uuid AS resolution_id,
+        jr.id AS subject_id,
+        res->>'status',
+        NULLIF(res->>'created_date', '')::timestamptz,
+        res->>'created_by',
+        NULLIF(res->>'updated_date', '')::timestamptz,
+        res->>'updated_by',
+        (res->>'is_deleted')::boolean,
+        NULLIF(res->>'deleted_date', '')::timestamptz,
+        res->>'deleted_by',
+        res->>'investigatorFullName',
+        res->>'investigatorPhoneNumber',
+        res->>'organization',
+        res->>'unifiedRegisterNumber',
+        NULLIF(res->>'unifiedRegisterDate', '')::date,
+        res->>'comment',
+        (res->>'isInnocentStatus')::boolean,
+        now()
+    FROM json_resolutions jr
+    CROSS JOIN LATERAL jsonb_array_elements(jr.json_::jsonb -> 'resolutions') AS res
+    WHERE (p_subject_id IS NULL OR jr.id = p_subject_id)
+      AND jr.id IS NOT NULL
+      AND jsonb_typeof(jr.json_::jsonb -> 'resolutions') = 'array'
+      AND NULLIF(res->>'id', '') IS NOT NULL
+    ORDER BY (res->>'id')::uuid, COALESCE(NULLIF(res->>'updated_date', '')::timestamptz, NULLIF(res->>'created_date', '')::timestamptz) DESC NULLS LAST
+    ON CONFLICT (resolution_id) DO UPDATE SET
+        subject_id                = EXCLUDED.subject_id,
+        status                    = EXCLUDED.status,
+        created_date              = EXCLUDED.created_date,
+        created_by                = EXCLUDED.created_by,
+        updated_date              = EXCLUDED.updated_date,
+        updated_by                = EXCLUDED.updated_by,
+        is_deleted                = EXCLUDED.is_deleted,
+        deleted_date              = EXCLUDED.deleted_date,
+        deleted_by                = EXCLUDED.deleted_by,
+        investigator_full_name    = EXCLUDED.investigator_full_name,
+        investigator_phone_number = EXCLUDED.investigator_phone_number,
+        organization              = EXCLUDED.organization,
+        unified_register_number   = EXCLUDED.unified_register_number,
+        unified_register_date     = EXCLUDED.unified_register_date,
+        comment                   = EXCLUDED.comment,
+        is_innocent_status        = EXCLUDED.is_innocent_status,
+        parsed_at                 = now();
+
+    -- 3. Разбор вложенного массива "solutionInfo" -> resolution_solution_info
+    INSERT INTO resolution_solution_info (
+        resolution_id,
+        subject_id,
+        solution_subject_id,
+        category,
+        full_name,
+        identification_number,
+        parsed_at
+    )
+    SELECT DISTINCT ON ((res->>'id')::uuid, COALESCE(NULLIF(sol->>'subjectId', '')::uuid, jr.id))
+        (res->>'id')::uuid AS resolution_id,
+        jr.id AS subject_id,
+        COALESCE(NULLIF(sol->>'subjectId', '')::uuid, jr.id) AS solution_subject_id,
+        sol->>'category',
+        sol->>'fullName',
+        sol->>'identificationNumber',
+        now()
+    FROM json_resolutions jr
+    CROSS JOIN LATERAL jsonb_array_elements(jr.json_::jsonb -> 'resolutions') AS res
+    CROSS JOIN LATERAL jsonb_array_elements(res -> 'solutionInfo') AS sol
+    WHERE (p_subject_id IS NULL OR jr.id = p_subject_id)
+      AND jr.id IS NOT NULL
+      AND jsonb_typeof(jr.json_::jsonb -> 'resolutions') = 'array'
+      AND jsonb_typeof(res -> 'solutionInfo') = 'array'
+      AND NULLIF(res->>'id', '') IS NOT NULL
+    ORDER BY (res->>'id')::uuid, COALESCE(NULLIF(sol->>'subjectId', '')::uuid, jr.id), NULLIF(res->>'created_date', '')::timestamptz DESC NULLS LAST
+    ON CONFLICT (resolution_id, solution_subject_id) DO UPDATE SET
+        subject_id            = EXCLUDED.subject_id,
+        category              = EXCLUDED.category,
+        full_name             = EXCLUDED.full_name,
+        identification_number = EXCLUDED.identification_number,
+        parsed_at             = now();
+END;
+$$;
