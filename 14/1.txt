@@ -1,0 +1,474 @@
+type SolutionInfoItem struct {
+	SubjectID            string `json:"subject_id" db:"subject_id"`
+	Category             string `json:"category" db:"category"`
+	FullName             string `json:"full_name" db:"full_name"`
+	IdentificationNumber string `json:"identification_number" db:"identification_number"`
+}
+
+type ResolutionDetail struct {
+	ID                    string             `json:"id" db:"resolution_id"`
+	IncidentID            string             `json:"incident_id" db:"incident_id"`
+	Status                string             `json:"status" db:"status"`
+	CreatedDate           *time.Time         `json:"created_date" db:"created_date"`
+	CreatedBy             string             `json:"created_by" db:"created_by"`
+	Organization          string             `json:"organization" db:"organization"`
+	InvestigatorFullName  string             `json:"investigator_full_name" db:"investigator_full_name"`
+	InvestigatorPhone     string             `json:"investigator_phone_number" db:"investigator_phone_number"`
+	UnifiedRegisterNumber string             `json:"unified_register_number" db:"unified_register_number"`
+	UnifiedRegisterDate   string             `json:"unified_register_date" db:"unified_register_date"`
+	Comment               string             `json:"comment" db:"comment"`
+	IsInnocentStatus      *bool              `json:"is_innocent_status" db:"is_innocent_status"`
+	Solutions             []SolutionInfoItem `json:"solutions"`
+}
+
+type IncidentItem struct {
+	IncidentID          string             `json:"incident_id" db:"incident_id"`
+	SubjectID           string             `json:"subject_id" db:"subject_id"`
+	AuthorOrganization  string             `json:"author_organization" db:"author_organization"`
+	Status              string             `json:"status" db:"status"`
+	ResolutionStatus    string             `json:"resolution_status" db:"resolution_status"`
+	CreationDate        *time.Time         `json:"creation_date" db:"creation_date"`
+	Resolutions         []ResolutionDetail `json:"resolutions"`
+}
+
+
+// Incidents & Resolutions
+	var incidents []IncidentItem
+	incErr := pg.DB().Select(&incidents, `
+		SELECT
+			incident_id::text AS incident_id,
+			subject_id::text AS subject_id,
+			COALESCE(author_organization, '') AS author_organization,
+			COALESCE(status, '') AS status,
+			COALESCE(resolution_status, '') AS resolution_status,
+			creation_date
+		FROM incidents_subject
+		WHERE subject_id = $1
+		ORDER BY creation_date DESC NULLS LAST
+	`, subjectID)
+	if incErr != nil {
+		logger.Log("ERROR", "INCIDENTS", "", incErr.Error(), incErr)
+	}
+
+	var resolutions []ResolutionDetail
+	resErr := pg.DB().Select(&resolutions, `
+		SELECT
+			r.resolution_id::text AS resolution_id,
+			i.incident_id::text AS incident_id,
+			COALESCE(r.status, '') AS status,
+			r.created_date,
+			COALESCE(r.created_by, '') AS created_by,
+			COALESCE(r.organization, '') AS organization,
+			COALESCE(r.investigator_full_name, '') AS investigator_full_name,
+			COALESCE(r.investigator_phone_number, '') AS investigator_phone_number,
+			COALESCE(r.unified_register_number, '') AS unified_register_number,
+			COALESCE(TO_CHAR(r.unified_register_date, 'YYYY-MM-DD'), '') AS unified_register_date,
+			COALESCE(r.comment, '') AS comment,
+			r.is_innocent_status
+		FROM resolutions_subject r
+		JOIN incidents_subject i ON i.subject_id = r.subject_id
+		WHERE r.subject_id = $1
+		ORDER BY r.created_date DESC NULLS LAST
+	`, subjectID)
+	if resErr != nil {
+		logger.Log("ERROR", "RESOLUTIONS", "", resErr.Error(), resErr)
+	}
+
+	type solRow struct {
+		ResolutionID         string `db:"resolution_id"`
+		SubjectID            string `db:"subject_id"`
+		Category             string `db:"category"`
+		FullName             string `db:"full_name"`
+		IdentificationNumber string `db:"identification_number"`
+	}
+	var solRows []solRow
+	solErr := pg.DB().Select(&solRows, `
+		SELECT
+			resolution_id::text AS resolution_id,
+			COALESCE(solution_subject_id::text, '') AS subject_id,
+			COALESCE(category, '') AS category,
+			COALESCE(full_name, '') AS full_name,
+			COALESCE(identification_number, '') AS identification_number
+		FROM resolution_solution_info
+		WHERE subject_id = $1
+	`, subjectID)
+	if solErr != nil {
+		logger.Log("ERROR", "SOLUTION_INFO", "", solErr.Error(), solErr)
+	}
+
+	solByRes := make(map[string][]SolutionInfoItem)
+	for _, s := range solRows {
+		solByRes[s.ResolutionID] = append(solByRes[s.ResolutionID], SolutionInfoItem{
+			SubjectID:            s.SubjectID,
+			Category:             s.Category,
+			FullName:             s.FullName,
+			IdentificationNumber: s.IdentificationNumber,
+		})
+	}
+
+	resByInc := make(map[string][]ResolutionDetail)
+	for i := range resolutions {
+		resolutions[i].Solutions = solByRes[resolutions[i].ID]
+		if resolutions[i].Solutions == nil {
+			resolutions[i].Solutions = []SolutionInfoItem{}
+		}
+		resByInc[resolutions[i].IncidentID] = append(resByInc[resolutions[i].IncidentID], resolutions[i])
+	}
+
+	for i := range incidents {
+		incidents[i].Resolutions = resByInc[incidents[i].IncidentID]
+		if incidents[i].Resolutions == nil {
+			incidents[i].Resolutions = []ResolutionDetail{}
+		}
+	}
+	if incidents == nil {
+		incidents = []IncidentItem{}
+	}
+	person.Incidents = incidents
+
+
+
+
+
+const PersonDetail = {
+    template: '#person-detail-page',
+    data() {
+        return {
+            activeTab: "iban",
+            isLoading: true,
+            person: null,
+            hasError: false,
+            errorMessage: "",
+            incident_role: "-",
+            person_id: this.$route.params.id,
+            // Модальное окно просмотра резолюции
+            showResolutionModal: false,
+            selectedResolution: null,
+            selectedIncident: null
+        }
+    },
+    beforeRouteUpdate(to, from, next) {
+        this.person_id = to.params.id
+        this.fetchPersonInfo(this.person_id)
+        next();
+    },
+    methods: {
+        async fetchPersonInfo() {
+            this.isLoading = true
+            this.hasError = false
+            try {
+                const resp = await axios.get(`/incidents/person/${this.person_id}`)
+                this.person = resp.data.data
+            } catch (error) {
+                this.hasError = true
+                this.errorMessage = error.response ? error.response.data : err;
+            } finally {
+                this.isLoading = false;
+            }
+        },
+        toggleTab(name) {
+            this.activeTab = name;
+        },
+        openResolutionModal(resolution, incident = null) {
+            this.selectedResolution = resolution;
+            this.selectedIncident = incident;
+            this.showResolutionModal = true;
+        },
+        closeResolutionModal() {
+            this.showResolutionModal = false;
+            this.selectedResolution = null;
+            this.selectedIncident = null;
+        },
+        getResolutionTitle(res) {
+            if (res && res.is_innocent_status === true) {
+                return "Не мошенничество";
+            }
+            return (res && res.status) || "Мошенничество";
+        },
+        toLocaleDate(date) {
+            if (!date || date == "0001-01-01T00:00:00Z") {
+                return "-"
+            }
+            return new Date(date).toLocaleString('ru-RU', {
+                day: "numeric",
+                month: "long",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit"
+            })
+        },
+        toShortDate(date) {
+            if (!date || date == "0001-01-01T00:00:00Z") {
+                return "-"
+            }
+            return new Date(date).toLocaleDateString('ru-RU', {
+                day: "2-digit",
+                month: "2-digit",
+                year: "2-digit"
+            })
+        },
+        goBack() {
+            this.$router.go(-1)
+        }
+    },
+    mounted() {
+        this.person_id = this.$route.params.id
+        this.fetchPersonInfo(this.person_id)
+    }
+}
+
+<button :class="['bpb', 'dbs', { active: activeTab === 'incidents' }]" @click="toggleTab('incidents')">Инциденты</button>
+<div v-show="activeTab === 'incidents'">
+                                        <div v-if="person.incidents && person.incidents.length">
+                                            <table class="tbl w100 zebra">
+                                                <thead>
+                                                    <tr>
+                                                        <th>ID инцидента</th>
+                                                        <th>Автор / Орган</th>
+                                                        <th>Статус</th>
+                                                        <th>Дата создания</th>
+                                                        <th>Резолюция</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <tr v-for="inc in person.incidents" :key="inc.incident_id">
+                                                        <td>{{ inc.incident_id }}</td>
+                                                        <td>{{ inc.author_organization || "-" }}</td>
+                                                        <td>{{ inc.resolution_status || inc.status || "-" }}</td>
+                                                        <td>{{ toLocaleDate(inc.creation_date) }}</td>
+                                                        <td>
+                                                            <div v-if="inc.resolutions && inc.resolutions.length" class="res-link-list">
+                                                                <button
+                                                                    type="button"
+                                                                    class="res-open-btn"
+                                                                    v-for="res in inc.resolutions"
+                                                                    :key="res.id"
+                                                                    @click="openResolutionModal(res, inc)"
+                                                                    title="Открыть резолюцию"
+                                                                >
+                                                                    <span>{{ getResolutionTitle(res) }}</span>
+                                                                    <span class="res-open-icon">↗</span>
+                                                                </button>
+                                                            </div>
+                                                            <span v-else>-</span>
+                                                        </td>
+                                                    </tr>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        <div v-else>
+                                            <p>Список инцидентов отсутствует</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Модальное окно просмотра резолюции -->
+                            <div v-if="showResolutionModal && selectedResolution" class="res-modal-backdrop" @click.self="closeResolutionModal">
+                                <div class="res-modal-card">
+                                    <div class="res-modal-header">
+                                        <h3 class="res-modal-title">Просмотр резолюции</h3>
+                                        <button type="button" class="res-modal-close" @click="closeResolutionModal">✕</button>
+                                    </div>
+
+                                    <div class="res-modal-subhead">
+                                        <span class="res-incident-caption">
+                                            Резолюция по инциденту от {{ toShortDate(selectedIncident && selectedIncident.creation_date ? selectedIncident.creation_date : selectedResolution.created_date) }}
+                                        </span>
+                                        <span class="res-badge">
+                                            {{ (selectedIncident && selectedIncident.resolution_status) || getResolutionTitle(selectedResolution) }}
+                                        </span>
+                                    </div>
+
+                                    <table class="res-details-table">
+                                        <tr>
+                                            <th>Дата и время создания</th>
+                                            <td>{{ toLocaleDate(selectedResolution.created_date) }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>Кем создано</th>
+                                            <td>{{ selectedResolution.created_by || "-" }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>Госорган</th>
+                                            <td>{{ selectedResolution.organization || "-" }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>ФИО следователя</th>
+                                            <td>{{ selectedResolution.investigator_full_name || "-" }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>Номер телефона следователя</th>
+                                            <td>{{ selectedResolution.investigator_phone_number || "-" }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>Номер ЕРДР/КУИ</th>
+                                            <td>{{ selectedResolution.unified_register_number || "-" }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>Дата ЕРДР/КУИ</th>
+                                            <td>{{ selectedResolution.unified_register_date || "-" }}</td>
+                                        </tr>
+                                        <tr>
+                                            <th>Комментарий</th>
+                                            <td>{{ selectedResolution.comment || "-" }}</td>
+                                        </tr>
+                                    </table>
+
+                                    <div class="res-solutions-section">
+                                        <div class="res-solutions-title">Информация о решениях</div>
+                                        <table class="res-solutions-table" v-if="selectedResolution.solutions && selectedResolution.solutions.length">
+                                            <thead>
+                                                <tr>
+                                                    <th>ФИО/Название организации</th>
+                                                    <th>ИИН/БИН</th>
+                                                    <th>Категория</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <tr v-for="(sol, idx) in selectedResolution.solutions" :key="idx">
+                                                    <td>{{ sol.full_name || "-" }}</td>
+                                                    <td>{{ sol.identification_number || "-" }}</td>
+                                                    <td>{{ sol.category || "-" }}</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                        <p v-else class="res-empty-text">Данные о решениях отсутствуют</p>
+                                    </div>
+                                </div>
+                            </div>
+
+
+.res-link-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.res-open-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    padding: 2px 0;
+    cursor: pointer;
+    font-size: 14px;
+    color: inherit;
+    text-align: left;
+}
+.res-open-btn:hover {
+    text-decoration: underline;
+}
+.res-open-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border: 1.5px solid currentColor;
+    border-radius: 3px;
+    font-size: 11px;
+    line-height: 1;
+}
+.res-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+    padding: 16px;
+}
+.res-modal-card {
+    background: #fff;
+    border-radius: 12px;
+    width: 100%;
+    max-width: 680px;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 24px 28px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+}
+.res-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    margin-bottom: 18px;
+}
+.res-modal-title {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+}
+.res-modal-close {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    font-size: 18px;
+    cursor: pointer;
+    color: #6b7280;
+}
+.res-modal-subhead {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+.res-incident-caption {
+    font-size: 15px;
+    font-weight: 600;
+}
+.res-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #fee2e2;
+    color: #b91c1c;
+    font-weight: 500;
+}
+.res-details-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 18px;
+}
+.res-details-table th {
+    text-align: left;
+    font-weight: 400;
+    color: #6b7280;
+    padding: 6px 12px 6px 0;
+    width: 42%;
+    vertical-align: top;
+}
+.res-details-table td {
+    padding: 6px 0;
+    color: #111827;
+    vertical-align: top;
+}
+.res-solutions-title {
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 10px;
+}
+.res-solutions-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.res-solutions-table th {
+    text-align: left;
+    font-size: 12px;
+    font-weight: 500;
+    color: #6b7280;
+    padding: 6px 8px;
+    border-bottom: 1px solid #e5e7eb;
+}
+.res-solutions-table td {
+    padding: 8px;
+    font-size: 13px;
+    border-bottom: 1px solid #f3f4f6;
+}
