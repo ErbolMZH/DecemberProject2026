@@ -1,0 +1,358 @@
+/* ===================================
+   ❄️ Снежинки и гирлянда — Новый год
+   Вставь перед </body>:
+   <script src="snow-and-lights.js"></script>
+   =================================== */
+
+(function () {
+  const CONFIG = {
+    greetingText: 'С Новым годом!',
+    garlandCount: 22,          // примерное число лампочек на десктопе
+    initialSnowflakes: 18,
+    snowIntervalMs: 420,
+    labelIntervalMs: 6500,
+    maxSnowflakes: 65,
+    maxLabels: 6,
+  };
+
+  const prefersReducedMotion =
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const style = document.createElement('style');
+  style.textContent = `
+    @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital@1&display=swap');
+
+    /* --- Гирлянда --- */
+    .ny-garland {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 68px;
+      pointer-events: none;
+      z-index: 99992;
+      overflow: hidden;
+    }
+
+    .ny-garland-wire {
+      position: absolute;
+      top: 0;
+      left: -2%;
+      width: 104%;
+      height: 36px;
+      fill: none;
+      stroke: rgba(30, 41, 59, 0.55);
+      stroke-width: 2;
+    }
+
+    .ny-bulb-wrap {
+      position: absolute;
+      top: 10px;
+      transform-origin: top center;
+      animation: ny-sway 3.6s ease-in-out infinite;
+    }
+
+    .ny-bulb-cap {
+      width: 8px;
+      height: 6px;
+      margin: 0 auto -1px;
+      border-radius: 2px 2px 0 0;
+      background: #334155;
+    }
+
+    .ny-bulb {
+      width: 12px;
+      height: 20px;
+      border-radius: 50% 50% 45% 45%;
+      background: var(--bulb-color);
+      box-shadow:
+        0 0 10px var(--bulb-glow),
+        0 0 22px var(--bulb-glow),
+        inset -3px -4px 6px rgba(0, 0, 0, 0.25),
+        inset 3px 3px 5px rgba(255, 255, 255, 0.65);
+      animation: ny-glow var(--glow-dur, 2.2s) ease-in-out infinite;
+      animation-delay: var(--glow-delay, 0s);
+    }
+
+    @keyframes ny-glow {
+      0%, 100% {
+        opacity: 0.55;
+        filter: brightness(0.85);
+      }
+      50% {
+        opacity: 1;
+        filter: brightness(1.35);
+      }
+    }
+
+    @keyframes ny-sway {
+      0%, 100% { transform: rotate(-3.5deg); }
+      50%      { transform: rotate(3.5deg); }
+    }
+
+    /* --- Снежинки --- */
+    .ny-snowflake {
+      position: fixed;
+      top: -60px;
+      pointer-events: none;
+      z-index: 99990;
+      user-select: none;
+      opacity: 0;
+      animation: ny-snow-fall linear forwards;
+    }
+
+    @keyframes ny-snow-fall {
+      0%   { opacity: 0;   transform: translateY(0)     translateX(0)               rotate(0deg)           scale(1);    }
+      8%   { opacity: var(--snow-opacity, 0.9); }
+      50%  {               transform: translateY(50vh)  translateX(var(--sway-mid)) rotate(var(--rot-mid)) scale(0.96); }
+      92%  { opacity: calc(var(--snow-opacity, 0.9) * 0.75); }
+      100% { opacity: 0;   transform: translateY(115vh) translateX(var(--sway))     rotate(var(--rot))     scale(0.85);  }
+    }
+
+    /* --- Надписи --- */
+    .ny-label {
+      position: fixed;
+      top: -60px;
+      pointer-events: none;
+      z-index: 99991;
+      user-select: none;
+      white-space: nowrap;
+      font-family: 'Playfair Display', 'Georgia', serif;
+      font-style: italic;
+      font-size: var(--label-size);
+      color: var(--label-color);
+      text-shadow:
+        0 1px 8px rgba(15, 23, 42, 0.35),
+        0 0 14px rgba(253, 224, 71, 0.25);
+      opacity: 0;
+      animation: ny-label-fall linear forwards;
+      letter-spacing: 0.04em;
+    }
+
+    @keyframes ny-label-fall {
+      0%   { opacity: 0;    transform: translateY(0)     translateX(0)               rotate(var(--rot-start)) scale(1);    }
+      8%   { opacity: 0.85; }
+      50%  {                transform: translateY(50vh)  translateX(var(--sway-mid)) rotate(var(--rot-mid))   scale(0.97); }
+      90%  { opacity: 0.6;  }
+      100% { opacity: 0;    transform: translateY(115vh) translateX(var(--sway))     rotate(var(--rot))       scale(0.85); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ny-bulb-wrap,
+      .ny-bulb,
+      .ny-snowflake,
+      .ny-label {
+        animation: none !important;
+      }
+      .ny-snowflake,
+      .ny-label {
+        display: none;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+
+  const BULB_PALETTE = [
+    { color: '#fb7185', glow: 'rgba(251, 113, 133, 0.85)' }, // тёплый красный
+    { color: '#facc15', glow: 'rgba(250, 204, 21, 0.85)'  }, // золото
+    { color: '#38bdf8', glow: 'rgba(56, 189, 248, 0.85)'  }, // ледяной голубой
+    { color: '#4ade80', glow: 'rgba(74, 222, 128, 0.8)'   }, // еловый зелёный
+    { color: '#f472b6', glow: 'rgba(244, 114, 182, 0.8)'  }, // праздничный розовый
+  ];
+
+  const LABEL_COLORS = [
+    'rgba(254, 240, 138, 0.9)',  // мягкое золото
+    'rgba(224, 242, 254, 0.88)', // морозный белый
+    'rgba(253, 164, 175, 0.85)', // румяный
+    'rgba(186, 230, 253, 0.85)', // светло-голубой
+  ];
+
+  function buildGarland() {
+    const existing = document.querySelector('.ny-garland');
+    if (existing) existing.remove();
+
+    const garland = document.createElement('div');
+    garland.className = 'ny-garland';
+    garland.setAttribute('aria-hidden', 'true');
+
+    const count =
+      window.innerWidth < 600
+        ? Math.max(10, Math.floor(CONFIG.garlandCount * 0.55))
+        : CONFIG.garlandCount;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const wire = document.createElementNS(svgNS, 'svg');
+    wire.setAttribute('class', 'ny-garland-wire');
+    wire.setAttribute('viewBox', `0 0 ${count * 100} 40`);
+    wire.setAttribute('preserveAspectRatio', 'none');
+
+    let d = '';
+    for (let i = 0; i < count; i++) {
+      const x1 = i * 100;
+      const xMid = x1 + 50;
+      const x2 = (i + 1) * 100;
+      d += (i === 0 ? `M ${x1} 4 ` : '') + `Q ${xMid} 36 ${x2} 4 `;
+    }
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', d);
+    wire.appendChild(path);
+    garland.appendChild(wire);
+
+    for (let i = 0; i < count; i++) {
+      const palette = BULB_PALETTE[i % BULB_PALETTE.length];
+      const leftPct = ((i + 0.5) / count) * 100;
+      const sagOffset = Math.sin(((i + 0.5) / count) * Math.PI) * 8;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'ny-bulb-wrap';
+      wrap.style.left = `calc(${leftPct}% - 6px)`;
+      wrap.style.top = `${14 + sagOffset}px`;
+      wrap.style.animationDelay = `${(i * 0.17) % 3.6}s`;
+
+      const cap = document.createElement('div');
+      cap.className = 'ny-bulb-cap';
+
+      const bulb = document.createElement('div');
+      bulb.className = 'ny-bulb';
+      bulb.style.setProperty('--bulb-color', palette.color);
+      bulb.style.setProperty('--bulb-glow', palette.glow);
+      bulb.style.setProperty('--glow-dur', `${1.8 + (i % 4) * 0.45}s`);
+      bulb.style.setProperty('--glow-delay', `${(i * 0.31) % 2.4}s`);
+
+      wrap.appendChild(cap);
+      wrap.appendChild(bulb);
+      garland.appendChild(wrap);
+    }
+
+    document.body.appendChild(garland);
+  }
+
+  let _id = 0;
+  function makeSnowflakeSVG(variant) {
+    const id = 'sg' + (++_id);
+    if (variant === 0) {
+      // Детальная шестилучевая снежинка
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="100%" height="100%">
+        <defs>
+          <radialGradient id="${id}" cx="50%" cy="50%" r="55%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+            <stop offset="100%" stop-color="#bae6fd" stop-opacity="0.9"/>
+          </radialGradient>
+        </defs>
+        <g stroke="url(#${id})" stroke-width="2.6" stroke-linecap="round" fill="none">
+          <line x1="32" y1="4" x2="32" y2="60"/>
+          <line x1="7.7" y1="18" x2="56.3" y2="46"/>
+          <line x1="56.3" y1="18" x2="7.7" y2="46"/>
+          <path d="M25 12 L32 19 L39 12 M27 22 L32 26 L37 22"/>
+          <path d="M25 52 L32 45 L39 52 M27 42 L32 38 L37 42"/>
+          <path d="M12 25 L20 25 L16 17 M44 39 L52 39 L48 47"/>
+          <path d="M52 25 L44 25 L48 17 M12 39 L20 39 L16 47"/>
+        </g>
+      </svg>`;
+    }
+    // Мягкий снежный кристалл с точками
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="100%" height="100%">
+      <circle cx="24" cy="24" r="14" fill="#e0f2fe" opacity="0.35"/>
+      <g stroke="#ffffff" stroke-width="2.2" stroke-linecap="round">
+        <line x1="24" y1="5" x2="24" y2="43"/>
+        <line x1="5" y1="24" x2="43" y2="24"/>
+        <line x1="10.5" y1="10.5" x2="37.5" y2="37.5"/>
+        <line x1="37.5" y1="10.5" x2="10.5" y2="37.5"/>
+      </g>
+      <circle cx="24" cy="24" r="3.5" fill="#ffffff"/>
+    </svg>`;
+  }
+
+  function spawnSnowflake() {
+    if (prefersReducedMotion || document.hidden) return;
+    if (document.querySelectorAll('.ny-snowflake').length >= CONFIG.maxSnowflakes) return;
+
+    const el = document.createElement('div');
+    el.className = 'ny-snowflake';
+
+    const variant = Math.random() < 0.65 ? 0 : 1;
+    const size = 14 + Math.random() * 26;
+    const opacity = 0.55 + Math.random() * 0.4;
+    const left = Math.random() * 102 - 1;
+    const dur = 7 + Math.random() * 10;
+    const delay = Math.random() * 1.2;
+    const swayMid = (Math.random() - 0.5) * 90;
+    const sway = swayMid + (Math.random() - 0.5) * 140;
+    const rotMid = (Math.random() - 0.5) * 140;
+    const rot = rotMid + (Math.random() - 0.5) * 240;
+
+    el.style.cssText = `
+      left: ${left}vw;
+      width: ${size}px;
+      height: ${size}px;
+      --snow-opacity: ${opacity};
+      --sway-mid: ${swayMid}px;
+      --sway: ${sway}px;
+      --rot-mid: ${rotMid}deg;
+      --rot: ${rot}deg;
+      animation-duration: ${dur}s;
+      animation-delay: ${delay}s;
+      filter: drop-shadow(0 0 6px rgba(224, 242, 254, 0.7));
+    `;
+
+    el.innerHTML = makeSnowflakeSVG(variant);
+    document.body.appendChild(el);
+
+    setTimeout(() => el.remove(), (dur + delay) * 1000 + 400);
+  }
+
+  function spawnLabel() {
+    if (prefersReducedMotion || document.hidden) return;
+    if (document.querySelectorAll('.ny-label').length >= CONFIG.maxLabels) return;
+
+    const el = document.createElement('div');
+    el.className = 'ny-label';
+    el.textContent = CONFIG.greetingText;
+
+    const color = LABEL_COLORS[Math.floor(Math.random() * LABEL_COLORS.length)];
+    const size = 12 + Math.random() * 7;
+    const left = 5 + Math.random() * 82;
+    const dur = 9 + Math.random() * 9;
+    const delay = Math.random() * 1.8;
+    const swayMid = (Math.random() - 0.5) * 60;
+    const sway = swayMid + (Math.random() - 0.5) * 100;
+    const rotStart = (Math.random() - 0.5) * 18;
+    const rotMid = rotStart + (Math.random() - 0.5) * 22;
+    const rot = rotMid + (Math.random() - 0.5) * 26;
+
+    el.style.cssText = `
+      left: ${left}vw;
+      --label-size: ${size}px;
+      --label-color: ${color};
+      --sway-mid: ${swayMid}px;
+      --sway: ${sway}px;
+      --rot-start: ${rotStart}deg;
+      --rot-mid: ${rotMid}deg;
+      --rot: ${rot}deg;
+      animation-duration: ${dur}s;
+      animation-delay: ${delay}s;
+    `;
+
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), (dur + delay) * 1000 + 400);
+  }
+
+  buildGarland();
+
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(buildGarland, 200);
+  });
+
+  if (!prefersReducedMotion) {
+    for (let i = 0; i < CONFIG.initialSnowflakes; i++) {
+      setTimeout(spawnSnowflake, Math.random() * 3200);
+    }
+    for (let i = 0; i < 2; i++) {
+      setTimeout(spawnLabel, 1400 + Math.random() * 3500);
+    }
+    setInterval(spawnSnowflake, CONFIG.snowIntervalMs);
+    setInterval(() => spawnLabel(), CONFIG.labelIntervalMs + Math.random() * 2000);
+  }
+})();
