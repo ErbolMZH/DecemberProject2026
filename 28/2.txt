@@ -1,0 +1,18 @@
+SELECT
+    tablename,
+    attname AS column_name,
+    avg_width,
+    ROUND((null_frac * 100)::numeric, 2) AS null_pct,
+    n_distinct
+FROM pg_stats
+WHERE schemaname = 'public'
+  AND tablename = 'notifications'
+ORDER BY avg_width DESC;
+
+SELECT
+    DATE_TRUNC('day', notif_at)::date AS day_date,
+    COUNT(*) AS rows_cnt
+FROM notifications
+GROUP BY 1
+ORDER BY rows_cnt DESC
+LIMIT 5;
