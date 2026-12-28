@@ -1,0 +1,20 @@
+SELECT
+    n.nspname AS schema_name,
+    c.relname AS table_name,
+    pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size,
+    pg_size_pretty(pg_relation_size(c.oid)) AS heap_size,
+    pg_size_pretty(pg_total_relation_size(c.oid) - pg_relation_size(c.oid)) AS indexes_and_toast_size,
+    GREATEST(c.reltuples::bigint, 0) AS est_rows,
+    s.n_live_tup,
+    s.n_dead_tup,
+    ROUND(
+        100.0 * s.n_dead_tup / NULLIF(s.n_live_tup + s.n_dead_tup, 0),
+        2
+    ) AS dead_pct,
+    s.last_autovacuum
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+WHERE c.relkind IN ('r', 'p')
+  AND n.nspname = 'public'
+ORDER BY pg_total_relation_size(c.oid) DESC;
