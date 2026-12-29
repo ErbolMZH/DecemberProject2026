@@ -1,0 +1,55 @@
+WITH table_sample AS (
+    SELECT
+        c.relname AS table_name,
+        COALESCE(NULLIF(s.n_live_tup, 0), NULLIF(c.reltuples::bigint, 0)) AS rows_cnt,
+        pg_total_relation_size(c.oid) AS total_bytes
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+    WHERE c.relkind IN ('r', 'p')
+      AND n.nspname = 'public'
+),
+filtered AS (
+    SELECT
+        table_name,
+        rows_cnt::numeric AS rows_cnt,
+        (total_bytes::numeric / rows_cnt::numeric) AS row_bytes
+    FROM table_sample
+    WHERE rows_cnt > 0
+      AND total_bytes > 0
+)
+SELECT
+    COUNT(*) AS tables_in_sample,
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY rows_cnt)::numeric, 1) AS median_rows,
+    ROUND(AVG(rows_cnt)::numeric, 1) AS mean_rows,
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY row_bytes)::numeric, 1) AS median_row_bytes,
+    ROUND(AVG(row_bytes)::numeric, 1) AS mean_row_bytes
+FROM filtered;
+
+WITH table_sample AS (
+    SELECT
+        c.relname AS table_name,
+        COALESCE(NULLIF(s.n_live_tup, 0), NULLIF(c.reltuples::bigint, 0)) AS rows_cnt,
+        pg_total_relation_size(c.oid) AS total_bytes
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+    WHERE c.relkind IN ('r', 'p')
+      AND n.nspname = 'public'
+)
+SELECT
+    table_name,
+    rows_cnt,
+    pg_size_pretty(total_bytes) AS total_size,
+    ROUND((total_bytes::numeric / rows_cnt::numeric), 1) AS avg_row_bytes,
+    -- Медиана и среднее по строкам в выборке
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY rows_cnt::numeric) OVER ()::numeric, 1) AS median_rows,
+    ROUND(AVG(rows_cnt::numeric) OVER ()::numeric, 1) AS mean_rows,
+    -- Медиана и среднее по стоимости 1 строки «под ключ»
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY (total_bytes::numeric / rows_cnt::numeric)) OVER ()::numeric, 1) AS median_row_bytes,
+    ROUND(AVG((total_bytes::numeric / rows_cnt::numeric)) OVER ()::numeric, 1) AS mean_row_bytes
+FROM table_sample
+WHERE rows_cnt > 0
+  AND total_bytes > 0
+ORDER BY rows_cnt DESC;
+
