@@ -1,0 +1,41 @@
+WITH col_widths AS (
+    SELECT
+        tablename,
+        SUM(avg_width) AS sum_avg_width
+    FROM pg_stats
+    WHERE schemaname = 'public'
+    GROUP BY tablename
+),
+table_stats AS (
+    SELECT
+        c.oid,
+        c.relname AS table_name,
+        c.relkind,
+        GREATEST(c.reltuples::bigint, 0) AS est_rows,
+        COALESCE(NULLIF(s.n_live_tup, 0), NULLIF(c.reltuples::bigint, 0)) AS effective_rows,
+        pg_total_relation_size(c.oid) AS total_bytes,
+        pg_relation_size(c.oid) AS heap_bytes,
+        cw.sum_avg_width AS avg_col_bytes
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+    LEFT JOIN col_widths cw ON cw.tablename = c.relname
+    WHERE c.relkind IN ('r', 'p')
+      AND n.nspname = 'public'
+)
+SELECT
+    table_name,
+    est_rows,
+    pg_size_pretty(total_bytes) AS total_size,
+    avg_col_bytes,
+    ROUND((heap_bytes::numeric / NULLIF(est_rows::numeric, 0)), 1) AS avg_heap_row_bytes,
+    ROUND((total_bytes::numeric / NULLIF(est_rows::numeric, 0)), 1) AS avg_total_row_bytes,
+    -- Средняя стоимость одной строки «под ключ» только по таблицам с живыми строками и размером > 0
+    CASE
+        WHEN effective_rows > 0 AND total_bytes > 0
+        THEN ROUND((total_bytes::numeric / effective_rows::numeric), 1)
+    END AS avg_live_total_row_bytes
+FROM table_stats
+WHERE effective_rows > 0
+  AND total_bytes > 0
+ORDER BY avg_live_total_row_bytes DESC NULLS LAST;
