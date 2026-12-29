@@ -1,0 +1,34 @@
+WITH col_widths AS (
+    SELECT
+        tablename,
+        SUM(avg_width) AS sum_avg_width
+    FROM pg_stats
+    WHERE schemaname = 'public'
+    GROUP BY tablename
+)
+SELECT
+    c.relname AS table_name,
+    GREATEST(c.reltuples::bigint, 0) AS est_rows,
+    pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size,
+    cw.sum_avg_width AS avg_col_bytes,
+    ROUND(
+        (pg_relation_size(c.oid)::numeric / NULLIF(c.reltuples::numeric, 0)),
+        1
+    ) AS avg_heap_row_bytes,
+    ROUND(
+        (pg_total_relation_size(c.oid)::numeric / NULLIF(c.reltuples::numeric, 0)),
+        1
+    ) AS avg_total_row_bytes,
+    CASE
+        WHEN c.reltuples > 0
+         AND pg_total_relation_size(c.oid) > 0
+        THEN pg_size_pretty(
+            ROUND(pg_total_relation_size(c.oid)::numeric / c.reltuples::numeric)
+        )
+    END AS avg_total_row_pretty
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN col_widths cw ON cw.tablename = c.relname
+WHERE c.relkind IN ('r', 'p')
+  AND n.nspname = 'public'
+ORDER BY avg_total_row_bytes DESC NULLS LAST;
