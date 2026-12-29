@@ -1,0 +1,30 @@
+WITH col_widths AS (
+    SELECT
+        tablename,
+        SUM(avg_width) AS sum_avg_width
+    FROM pg_stats
+    WHERE schemaname = 'public'
+    GROUP BY tablename
+)
+SELECT
+    c.relname AS table_name,
+    GREATEST(c.reltuples::bigint, 0) AS est_rows,
+    pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size,
+    -- 1. Примерный вес одной строки (полезные данные без заголовка)
+    cw.sum_avg_width AS avg_col_bytes,
+    -- 2. Примерный вес одной строки в heap (данные + ~24B заголовок + пустое место/bloat)
+    ROUND(
+        pg_relation_size(c.oid)::numeric / NULLIF(c.reltuples, 0),
+        1
+    ) AS avg_heap_row_bytes,
+    -- 3. Полный вес одной строки (вместе с индексами и TOAST)
+    ROUND(
+        pg_total_relation_size(c.oid)::numeric / NULLIF(c.reltuples, 0),
+        1
+    ) AS avg_total_row_bytes
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN col_widths cw ON cw.tablename = c.relname
+WHERE c.relkind IN ('r', 'p')
+  AND n.nspname = 'public'
+ORDER BY avg_total_row_bytes DESC NULLS LAST;
