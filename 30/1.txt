@@ -1,0 +1,77 @@
+WITH table_sample AS (
+    SELECT
+        c.relname AS table_name,
+        COALESCE(NULLIF(s.n_live_tup, 0), NULLIF(c.reltuples::bigint, 0)) AS rows_cnt,
+        pg_total_relation_size(c.oid) AS total_bytes
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+    WHERE c.relkind IN ('r', 'p')
+      AND n.nspname = 'public'
+),
+filtered AS (
+    SELECT
+        table_name,
+        rows_cnt,
+        total_bytes,
+        (total_bytes::numeric / rows_cnt::numeric) AS row_bytes
+    FROM table_sample
+    WHERE rows_cnt > 0
+      AND total_bytes > 0
+),
+stats AS (
+    SELECT
+        PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY rows_cnt::numeric) AS median_rows,
+        AVG(rows_cnt::numeric) AS mean_rows,
+        PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY row_bytes) AS median_row_bytes,
+        AVG(row_bytes) AS mean_row_bytes
+    FROM filtered
+)
+SELECT
+    f.table_name,
+    f.rows_cnt,
+    pg_size_pretty(f.total_bytes) AS total_size,
+    ROUND(f.row_bytes, 1) AS avg_row_bytes,
+    -- Насколько таблица больше/меньше медианы по строкам
+    ROUND(f.rows_cnt::numeric - st.median_rows::numeric, 1) AS diff_rows_from_median,
+    -- Во сколько раз строк больше/меньше среднего по схеме
+    ROUND(f.rows_cnt::numeric / NULLIF(st.mean_rows::numeric, 0), 2) AS ratio_rows_to_mean,
+    -- Отклонение стоимости 1 строки от медианы (байт)
+    ROUND(f.row_bytes - st.median_row_bytes::numeric, 1) AS diff_row_bytes_from_median,
+    -- Отношение стоимости 1 строки к среднему по схеме
+    ROUND(f.row_bytes / NULLIF(st.mean_row_bytes::numeric, 0), 2) AS ratio_row_bytes_to_mean,
+    CASE
+        WHEN f.row_bytes > st.mean_row_bytes THEN 'above_mean'
+        WHEN f.row_bytes >= st.median_row_bytes THEN 'between_median_and_mean'
+        ELSE 'below_median'
+    END AS row_size_tier
+FROM filtered f
+CROSS JOIN stats st
+ORDER BY f.rows_cnt DESC;
+
+
+WITH table_sample AS (
+    SELECT
+        COALESCE(NULLIF(s.n_live_tup, 0), NULLIF(c.reltuples::bigint, 0)) AS rows_cnt,
+        pg_total_relation_size(c.oid) AS total_bytes
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
+    WHERE c.relkind IN ('r', 'p')
+      AND n.nspname = 'public'
+),
+filtered AS (
+    SELECT
+        rows_cnt::numeric AS rows_cnt,
+        (total_bytes::numeric / rows_cnt::numeric) AS row_bytes
+    FROM table_sample
+    WHERE rows_cnt > 0
+      AND total_bytes > 0
+)
+SELECT
+    COUNT(*) AS tables_cnt,
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY rows_cnt)::numeric, 1) AS median_rows,
+    ROUND(AVG(rows_cnt)::numeric, 1) AS mean_rows,
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY row_bytes)::numeric, 1) AS median_row_bytes,
+    ROUND(AVG(row_bytes)::numeric, 1) AS mean_row_bytes
+FROM filtered;
