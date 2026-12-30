@@ -1,0 +1,36 @@
+SELECT
+    'notifications'::text AS table_name,
+    COUNT(*)::bigint AS rows_cnt,
+    ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY sz)::numeric, 1) AS median_row_bytes,
+    ROUND(AVG(sz)::numeric, 1) AS avg_row_bytes,
+    MAX(sz) AS max_row_bytes
+FROM (
+    SELECT pg_column_size(t)::numeric AS sz
+    FROM public.notifications AS t
+) sub
+HAVING COUNT(*) > 0;
+
+SELECT string_agg(
+    format(
+        $q$
+        SELECT
+            %L::text AS table_name,
+            COUNT(*)::bigint AS rows_cnt,
+            ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY sz)::numeric, 1) AS median_row_bytes,
+            ROUND(AVG(sz)::numeric, 1) AS avg_row_bytes,
+            MAX(sz) AS max_row_bytes
+        FROM (
+            SELECT pg_column_size(t)::numeric AS sz
+            FROM public.%I AS t
+        ) sub
+        HAVING COUNT(*) > 0
+        $q$,
+        c.relname,
+        c.relname
+    ),
+    E'\nUNION ALL\n'
+) || E'\nORDER BY median_row_bytes DESC;' AS sql_to_run
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind = 'r';
