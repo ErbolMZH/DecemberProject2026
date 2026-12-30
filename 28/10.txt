@@ -1,0 +1,34 @@
+WITH t AS (
+    SELECT
+        pg_total_relation_size('public.json_list_subject'::regclass)::numeric AS total_bytes,
+        pg_relation_size('public.json_list_subject'::regclass)::numeric AS heap_bytes,
+        COUNT(*)::numeric AS matched_rows,
+        COALESCE(SUM(total::numeric), 0) AS sum_total
+    FROM public.json_list_subject
+    WHERE total IS DISTINCT FROM 0
+)
+SELECT
+    matched_rows,
+    sum_total,
+    pg_size_pretty(total_bytes) AS total_size,
+    -- Средний вес на 1 строку из выборки (total != 0)
+    ROUND(total_bytes / NULLIF(matched_rows, 0), 1) AS avg_total_bytes_per_row,
+    -- Средний вес на 1 «единицу» суммы total
+    ROUND(total_bytes / NULLIF(sum_total, 0), 1) AS avg_total_bytes_per_total_unit,
+    -- То же самое только по heap (без индексов и TOAST)
+    ROUND(heap_bytes / NULLIF(matched_rows, 0), 1) AS avg_heap_bytes_per_row
+FROM t;
+
+
+SELECT
+    COUNT(*) AS matched_rows,
+    COALESCE(SUM(total), 0) AS sum_total,
+    -- Обычное среднее по строкам с total != 0
+    ROUND(AVG(pg_column_size(j)::numeric), 1) AS avg_row_bytes,
+    -- Взвешенное среднее с учётом веса total
+    ROUND(
+        (SUM(pg_column_size(j)::numeric * total::numeric) / NULLIF(SUM(total::numeric), 0)),
+        1
+    ) AS weighted_avg_row_bytes
+FROM public.json_list_subject AS j
+WHERE j.total IS DISTINCT FROM 0;
